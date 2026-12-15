@@ -298,7 +298,7 @@ usuario. En otras distros solo cambia la forma de instalar `ffmpeg` y, si
 Resolve no está en `/opt/resolve`, la importación automática usará el Python del
 sistema con las variables de la API; la conversión funciona igual.
 
-Licencia MIT. Úsalo, modifícalo y compártelo.
+Licencia: **GPL-3.0 only** para scripts/escritorio y **AGPL-3.0 only** para el codigo Android. Consulta `LICENSE`, `LICENSE-GPL-3.0.txt` y `LICENSE-AGPL-3.0.txt`.
 
 ---
 
