@@ -1,5 +1,5 @@
-# SPDX-License-Identifier: GPL-3.0-only
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 # -*- coding: utf-8 -*-
 """
 resolve-ingest — convierte automáticamente medios para DaVinci Resolve en Linux.
@@ -15,7 +15,7 @@ Uso rápido:
     ./resolve-ingest.py install --resolve-script
     # deja archivos en ~/Videos/ResolveIngest
 
-Licencia: MIT.
+Licencia: GPL-3.0-only (ver LICENSE y LICENSE-GPL-3.0.txt).
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 APP = "resolve-ingest"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 HOME = Path.home()
 DEFAULT_CONFIG = HOME / ".config" / APP / "config.toml"
 DEFAULT_STATE_DIR = HOME / ".local" / "state" / APP
@@ -446,6 +446,67 @@ def load_config(path: Path) -> Config:
         skip_hidden=parse_bool(bh.get("skip_hidden", True), True),
         retry_failed=parse_bool(bh.get("retry_failed", False), False),
     )
+
+
+def dump_config(cfg: Config) -> str:
+    """Genera un config.toml válido con los valores actuales."""
+    def quote(value: Any) -> str:
+        return json.dumps(str(value), ensure_ascii=False)
+
+    def flag(value: bool) -> str:
+        return "true" if value else "false"
+
+    auto_import = (
+        '"auto"' if cfg.auto_import_auto else flag(cfg.auto_import)
+    )
+    return f"""\
+# Configuración de resolve-ingest
+# Puedes editar este archivo a mano o desde la interfaz gráfica.
+# Los cambios se aplican al reiniciar el servicio:
+#   systemctl --user restart resolve-ingest
+
+[paths]
+# Carpeta donde dejas tus archivos. El servicio la vigila.
+inbox = {quote(cfg.inbox)}
+output = {quote(cfg.output)}
+failed = {quote(cfg.failed)}
+state_dir = {quote(cfg.state_dir)}
+log_file = {quote(cfg.log_file)}
+
+[transcode]
+# auto elige HQ para <=1080p, SQ para <=4K y LB para más resolución.
+# Valores: auto, dnxhr_lb, dnxhr_sq, dnxhr_hq, dnxhr_hqx, dnxhr_444
+video_profile = {quote(cfg.video_profile)}
+audio_codec = {quote(cfg.audio_codec)}
+audio_rate = {int(cfg.audio_rate)}
+stability_seconds = {cfg.stability:g}
+poll_seconds = {cfg.poll:g}
+accept_prores = {flag(cfg.accept_prores)}
+ffmpeg = {quote(cfg.ffmpeg)}
+ffprobe = {quote(cfg.ffprobe)}
+
+[resolve]
+# "auto" = solo si la edición permite scripting externo (normalmente Studio).
+# true/false para forzar.
+auto_import = {auto_import}
+bin_name = {quote(cfg.bin_name)}
+edition = {quote(cfg.edition)}
+scripting_timeout = {int(cfg.scripting_timeout)}
+
+[behavior]
+keep_original = {flag(cfg.keep_original)}
+move_original = {flag(cfg.move_original)}
+notify = {flag(cfg.notify_enabled)}
+skip_hidden = {flag(cfg.skip_hidden)}
+retry_failed = {flag(cfg.retry_failed)}
+"""
+
+
+def save_config(cfg: Config) -> None:
+    cfg.path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = cfg.path.with_name(cfg.path.name + ".tmp")
+    tmp.write_text(dump_config(cfg), encoding="utf-8")
+    os.replace(tmp, cfg.path)
 
 
 def setup_logging(cfg: Config | None, verbose: bool = False, console: bool = True) -> None:
@@ -1535,15 +1596,38 @@ def queue_for_watcher(paths: list[Path], cfg: Config) -> int:
             continue
         target = cfg.inbox / path.name
         if target.exists():
-            try:
-                if target.samefile(path):
-                    continue
-            except OSError:
-                pass
+            candidates = [target]
             index = 2
             while target.exists():
                 target = cfg.inbox / f"{path.stem} ({index}){path.suffix}"
+                candidates.append(target)
                 index += 1
+            try:
+                src_stat = path.stat()
+            except OSError:
+                src_stat = None
+            duplicate = False
+            for cand in candidates:
+                try:
+                    if not cand.exists():
+                        continue
+                    if cand.samefile(path):
+                        duplicate = True
+                        break
+                    if src_stat is not None:
+                        cand_stat = cand.stat()
+                        if (
+                            cand_stat.st_size == src_stat.st_size
+                            and cand_stat.st_mtime_ns == src_stat.st_mtime_ns
+                        ):
+                            duplicate = True
+                            break
+                except OSError:
+                    continue
+            if duplicate:
+                LOG.info("Ya está encolado: %s", path.name)
+                queued += 1
+                continue
         try:
             os.link(path, target)
             LOG.info("Encolado (hardlink): %s", target.name)
@@ -1857,7 +1941,9 @@ WantedBy=default.target
 """
 
 
-def desktop_entries(binary: Path, cfg: Config) -> dict[Path, str]:
+def desktop_entries(
+    binary: Path, cfg: Config, gui: Path | None = None
+) -> dict[Path, str]:
     apps = HOME / ".local" / "share" / "applications"
     open_entry = f"""\
 [Desktop Entry]
@@ -1880,10 +1966,25 @@ Terminal=true
 MimeType=video/*;audio/*;
 Categories=AudioVideo;Video;
 """
-    return {
+    entries = {
         apps / "resolve-ingest-open.desktop": open_entry,
         apps / "resolve-ingest-convert.desktop": convert_entry,
     }
+    if gui is not None:
+        gui_entry = f"""\
+[Desktop Entry]
+Type=Application
+Name=Resolve Ingest
+Comment=Convierte vídeo y audio para DaVinci Resolve desde una ventana
+Exec={shlex.quote(str(gui))} --config {shlex.quote(str(cfg.path))}
+Icon=applications-multimedia
+Terminal=false
+Categories=AudioVideo;Video;
+Keywords=resolve;davinci;ffmpeg;video;audio;convertir;
+StartupNotify=true
+"""
+        entries[apps / "resolve-ingest-gui.desktop"] = gui_entry
+    return entries
 
 
 def cmd_install(cfg: Config, args: argparse.Namespace) -> int:
@@ -1896,12 +1997,29 @@ def cmd_install(cfg: Config, args: argparse.Namespace) -> int:
     binary.chmod(0o755)
     print(f"Instalado: {binary}")
 
+    gui_source: Path | None = None
+    for name in ("resolve-ingest-gui.py", "resolve-ingest-gui"):
+        cand = source.with_name(name)
+        if cand.is_file():
+            gui_source = cand
+            break
+    gui_binary: Path | None = None
+    if gui_source is not None:
+        gui_binary = HOME / ".local" / "bin" / "resolve-ingest-gui"
+        gui_binary.parent.mkdir(parents=True, exist_ok=True)
+        if gui_source.resolve() != gui_binary.resolve():
+            shutil.copy2(gui_source, gui_binary)
+        gui_binary.chmod(0o755)
+        print(f"Interfaz gráfica: {gui_binary}")
+    else:
+        print("Aviso: no encuentro resolve-ingest-gui.py junto a este archivo; instalo solo el CLI.")
+
     unit = HOME / ".config" / "systemd" / "user" / SERVICE_NAME
     unit.parent.mkdir(parents=True, exist_ok=True)
     unit.write_text(service_unit(binary, cfg.path), encoding="utf-8")
     print(f"Unidad systemd: {unit}")
 
-    for path, content in desktop_entries(binary, cfg).items():
+    for path, content in desktop_entries(binary, cfg, gui_binary).items():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
         print(f"Acceso: {path}")
@@ -1965,8 +2083,13 @@ def cmd_uninstall(cfg: Config, args: argparse.Namespace) -> int:
         pass
     binary = HOME / ".local" / "bin" / APP
     binary.unlink(missing_ok=True)
-    for name in ("resolve-ingest-open.desktop", "resolve-ingest-convert.desktop"):
+    for name in (
+        "resolve-ingest-open.desktop",
+        "resolve-ingest-convert.desktop",
+        "resolve-ingest-gui.desktop",
+    ):
         (HOME / ".local" / "share" / "applications" / name).unlink(missing_ok=True)
+    (HOME / ".local" / "bin" / "resolve-ingest-gui").unlink(missing_ok=True)
     script = (
         HOME / ".local" / "share" / "DaVinciResolve" / "Fusion" / "Scripts"
         / "Utility" / "Resolve Ingest.py"
@@ -1977,6 +2100,42 @@ def cmd_uninstall(cfg: Config, args: argparse.Namespace) -> int:
         shutil.rmtree(cfg.state_dir, ignore_errors=True)
         print("Configuración y estado eliminados. Los medios no se tocan.")
     print("Desinstalado. La carpeta de ingesta y los medios se conservan.")
+    return 0
+
+
+def find_gui_script() -> Path | None:
+    here = Path(__file__).resolve().parent
+    candidates: list[Path] = []
+    env = os.environ.get("RESOLVE_INGEST_GUI")
+    if env:
+        candidates.append(Path(env).expanduser())
+    candidates += [
+        here / "resolve-ingest-gui.py",
+        here / "resolve-ingest-gui",
+        HOME / ".local" / "bin" / "resolve-ingest-gui",
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return None
+
+
+def cmd_gui(cfg: Config, args: argparse.Namespace) -> int:
+    script = find_gui_script()
+    if script is None:
+        print("No encuentro la interfaz gráfica (resolve-ingest-gui.py).")
+        print("Copia resolve-ingest-gui.py junto a resolve-ingest.py o ejecuta:")
+        print(f"  {Path(__file__).resolve()} install --resolve-script")
+        return 1
+    try:
+        import PyQt6.QtWidgets  # noqa: F401
+    except Exception:
+        print("La interfaz gráfica necesita PyQt6.")
+        print("  Arch/CachyOS: sudo pacman -S python-pyqt6")
+        print("  Debian/Ubuntu: sudo apt install python3-pyqt6")
+        print("Mientras tanto puedes usar el CLI: resolve-ingest status")
+        return 1
+    os.execv(sys.executable, [sys.executable, str(script), "--config", str(cfg.path)])
     return 0
 
 
@@ -2096,6 +2255,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("doctor", help="diagnóstico y autoprueba")
     sub.add_parser("status", help="estado del servicio y de la cola")
     sub.add_parser("config", help="muestra la configuración")
+    sub.add_parser("gui", help="abre la interfaz gráfica (requiere PyQt6)")
     install = sub.add_parser("install", help="instala el servicio y accesos directos")
     install.add_argument("--no-service", action="store_true", help="no activar systemd")
     install.add_argument("--resolve-script", action="store_true",
@@ -2132,6 +2292,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_status(cfg, args)
         if command == "config":
             return cmd_config(cfg, args)
+        if command == "gui":
+            return cmd_gui(cfg, args)
         if command == "install":
             return cmd_install(cfg, args)
         if command == "uninstall":

@@ -5,8 +5,10 @@ quien viene de Windows/macOS y se encuentra con que Resolve no abre H.264,
 H.265, AAC, MP3, MKV, etc. Usa **ffmpeg** para convertir a formatos que Resolve
 sí entiende y, si está disponible, importa el resultado en el proyecto abierto.
 
-Es **un solo archivo Python** (`resolve-ingest.py`), sin dependencias aparte de
-`ffmpeg`/`ffprobe` y Python 3.11+. No necesita `sudo` ni instalar paquetes.
+El motor es **un solo archivo Python** (`resolve-ingest.py`), sin dependencias
+aparte de `ffmpeg`/`ffprobe` y Python 3.11+. No necesita `sudo` ni instalar
+paquetes. Incluye además una **interfaz gráfica opcional** (`resolve-ingest-gui.py`,
+requiere PyQt6) para quien prefiera una ventana en vez de la terminal.
 
 ---
 
@@ -74,20 +76,29 @@ Requisitos:
 - Python 3.11 o superior.
 - DaVinci Resolve instalado (probado con 21.x; debería servir 18+).
 - `notify-send` es opcional, solo para avisos de escritorio.
+- Para la interfaz gráfica: **PyQt6** (`sudo pacman -S python-pyqt6` en
+  Arch/CachyOS; `sudo apt install python3-pyqt6` en Debian/Ubuntu). El CLI no
+  lo necesita.
 
 ```bash
 git clone https://github.com/ALEXCAT12/resolve-ingest.git
 cd resolve-ingest
-chmod +x resolve-ingest.py
+chmod +x resolve-ingest.py resolve-ingest-gui.py
 
 # Diagnóstico: comprueba ffmpeg, DNxHR, carpetas, Resolve y hace una conversión de prueba
 ./resolve-ingest.py doctor
 
-# Instala el servicio de usuario, accesos directos y el script del menú de Resolve
+# Instala el servicio de usuario, accesos directos, la GUI (si está presente) y el script del menú de Resolve
 ./resolve-ingest.py install --resolve-script
 ```
 
 No pide contraseña: todo va a `~/.local`, `~/.config` y systemd de usuario.
+
+Tras instalar, tendrás en el menú de aplicaciones:
+
+- **Resolve Ingest** → abre la interfaz gráfica.
+- **Convertir para DaVinci Resolve** → “Abrir con” para vídeo/audio.
+- **Abrir carpeta de ingesta para Resolve** → abre la carpeta vigilada.
 
 Comandos útiles:
 
@@ -96,13 +107,44 @@ systemctl --user status resolve-ingest
 systemctl --user restart resolve-ingest
 journalctl --user -u resolve-ingest -f
 
+./resolve-ingest.py gui                      # abre la interfaz gráfica
 ./resolve-ingest.py status
 ./resolve-ingest.py config
 ./resolve-ingest.py once archivo.mp4          # convierte ahora, sin esperar al servicio
 ./resolve-ingest.py scan                      # procesa todo lo que ya está en la carpeta
-./resolve-ingest.py uninstall                 # quita servicio y accesos; conserva medios
+./resolve-ingest.py uninstall                 # quita servicio, GUI y accesos; conserva medios
 ./resolve-ingest.py uninstall --purge         # además borra config y estado
 ```
+
+---
+
+## Interfaz gráfica (opcional)
+
+`resolve-ingest-gui.py` es una ventana en PyQt6 que usa la misma configuración,
+estado, servicio y log que el CLI. Se abre con:
+
+- El lanzador **Resolve Ingest** del menú de aplicaciones, o
+- `resolve-ingest gui` (o `./resolve-ingest-gui.py`), o
+- `resolve-ingest-gui` directamente.
+
+Qué puedes hacer desde ella:
+
+- **Arrastrar vídeos o audio** a la ventana (o pulsar “Añadir archivos…”): se
+  encolan en la carpeta de ingesta y se convierten solos.
+- Ver de un vistazo **cuántos archivos se han convertido, fallado o están
+  pendientes** y la **actividad** reciente con barra de progreso.
+- **Iniciar / detener el servicio** y ver si está activo o sin instalar; si no
+  está instalado, aparece un botón para instalarlo.
+- **Convertir ahora**: procesa la carpeta una sola vez aunque el servicio esté
+  detenido (o lo inicia si ya está instalado).
+- **Ajustes**: perfil DNxHR, aceptar ProRes, importación automática, edición de
+  Resolve, tiempo de espera, mover originales, notificaciones, reintentos y
+  carpetas de ingesta/salida. Guarda en `config.toml` y reinicia el servicio.
+- **Diagnóstico** con la salida de `doctor` en vivo y accesos para abrir
+  `config.toml` o el registro.
+
+La GUI es un archivo adicional: el CLI sigue funcionando sin PyQt6. Si no
+quieres instalar PyQt6, puedes usar solo la terminal o la carpeta vigilada.
 
 ---
 
@@ -292,9 +334,10 @@ en la timeline si hace falta.
 ## Compartirlo
 
 El proyecto vive en <https://github.com/ALEXCAT12/resolve-ingest>. Comparte ese
-enlace o el archivo `resolve-ingest.py` junto con este README y la licencia. No
-hay rutas absolutas obligatorias: la configuración se crea en el HOME de cada
-usuario. En otras distros solo cambia la forma de instalar `ffmpeg` y, si
+enlace o los archivos `resolve-ingest.py` (+ `resolve-ingest-gui.py` si quieres
+la ventana) junto con este README y la licencia. No hay rutas absolutas
+obligatorias: la configuración se crea en el HOME de cada usuario. En otras
+distros solo cambia la forma de instalar `ffmpeg` (y PyQt6 para la GUI) y, si
 Resolve no está en `/opt/resolve`, la importación automática usará el Python del
 sistema con las variables de la API; la conversión funciona igual.
 
