@@ -39,6 +39,7 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import (
     QApplication,
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -64,12 +65,16 @@ from PyQt6.QtWidgets import (
 APP_TITLE = "Resolve Ingest"
 
 PROFILE_CHOICES = [
-    ("auto", "Automático (recomendado)"),
-    ("dnxhr_hq", "DNxHR HQ — alta calidad (hasta 1080p)"),
-    ("dnxhr_sq", "DNxHR SQ — calidad estándar"),
-    ("dnxhr_lb", "DNxHR LB — archivos ligeros"),
-    ("dnxhr_hqx", "DNxHR HQX — 10 bits (HDR)"),
-    ("dnxhr_444", "DNxHR 444 — 10 bits 4:4:4"),
+    ("auto", "Automático", "Recomendado · elige según la resolución"),
+    ("prores_proxy", "ProRes 422 Proxy", "Muy ligero · ideal para borradores"),
+    ("dnxhr_lb", "DNxHR LB", "Muy ligero · para no llenar el disco"),
+    ("prores_lt", "ProRes 422 LT", "Ligero · buena calidad"),
+    ("prores_422", "ProRes 422", "Equilibrado · estándar Apple"),
+    ("dnxhr_sq", "DNxHR SQ", "Equilibrado · estándar DNxHR"),
+    ("prores_422_hq", "ProRes 422 HQ", "Alta calidad · pesa más"),
+    ("dnxhr_hq", "DNxHR HQ", "Alta calidad · pesa bastante"),
+    ("dnxhr_hqx", "DNxHR HQX", "10 bits 4:2:2 · HDR / Log"),
+    ("dnxhr_444", "DNxHR 444", "10 bits 4:4:4 · máxima calidad"),
 ]
 
 AUTO_IMPORT_CHOICES = [
@@ -124,6 +129,21 @@ QLabel#pillWarn {
     padding: 4px 12px; font-weight: 600;
 }
 QPushButton#primary { font-weight: 700; padding: 7px 16px; }
+QPushButton#formatBtn {
+    text-align: left;
+    padding: 7px 12px;
+    border: 2px solid rgba(128, 128, 128, 35%);
+    border-radius: 9px;
+    background: rgba(128, 128, 128, 7%);
+}
+QPushButton#formatBtn:hover {
+    border-color: rgba(128, 128, 128, 80%);
+}
+QPushButton#formatBtn:checked {
+    border-color: #2da44e;
+    background: rgba(46, 160, 67, 22%);
+    font-weight: 700;
+}
 """
 
 
@@ -353,17 +373,58 @@ class SettingsDialog(QDialog):
         self.core = core
         self.cfg = cfg
         self.setWindowTitle("Ajustes de Resolve Ingest")
-        self.setMinimumWidth(580)
+        self.setMinimumWidth(720)
 
         layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+
+        formats_title = QLabel("Formato de salida", self)
+        formats_title.setObjectName("section")
+        layout.addWidget(formats_title)
+
+        formats_hint = QLabel(
+            "Todos son formatos nativos que DaVinci Resolve abre sin problemas. "
+            "Si los archivos te pesan demasiado, elige uno más ligero: ocupa mucho "
+            "menos disco y convierte antes. El cambio se aplica a las próximas "
+            "conversiones.",
+            self,
+        )
+        formats_hint.setObjectName("hint")
+        formats_hint.setWordWrap(True)
+        layout.addWidget(formats_hint)
+
+        self.profile_group = QButtonGroup(self)
+        self.profile_group.setExclusive(True)
+        self.format_buttons: dict[str, QPushButton] = {}
+        formats_grid = QGridLayout()
+        formats_grid.setHorizontalSpacing(8)
+        formats_grid.setVerticalSpacing(6)
+        for index, (value, name, description) in enumerate(PROFILE_CHOICES):
+            button = QPushButton(f"{name}\n{description}", self)
+            button.setObjectName("formatBtn")
+            button.setCheckable(True)
+            button.setMinimumHeight(50)
+            button.setSizePolicy(
+                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+            )
+            button.setToolTip(f"{name}: {description}")
+            button.setProperty("profile", value)
+            self.profile_group.addButton(button)
+            self.format_buttons[value] = button
+            formats_grid.addWidget(button, index // 2, index % 2)
+            if value == cfg.video_profile:
+                button.setChecked(True)
+        if self.profile_group.checkedButton() is None:
+            self.format_buttons["auto"].setChecked(True)
+        layout.addLayout(formats_grid)
+
+        options_title = QLabel("Opciones", self)
+        options_title.setObjectName("section")
+        layout.addWidget(options_title)
+
         form = QFormLayout()
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
-
-        self.profile = QComboBox(self)
-        for value, label in PROFILE_CHOICES:
-            self.profile.addItem(label, value)
-        self.profile.setCurrentIndex(max(0, self.profile.findData(cfg.video_profile)))
-        form.addRow("Perfil de vídeo:", self.profile)
+        form.setVerticalSpacing(6)
 
         self.accept_prores = QCheckBox(
             "Aceptar ProRes sin convertir (si tu Resolve lo abre bien)", self
@@ -457,9 +518,15 @@ class SettingsDialog(QDialog):
             return
         self.accept()
 
+    def selected_profile(self) -> str:
+        button = self.profile_group.checkedButton()
+        if button is None:
+            return "auto"
+        return str(button.property("profile"))
+
     def values(self) -> dict[str, Any]:
         return {
-            "video_profile": self.profile.currentData(),
+            "video_profile": self.selected_profile(),
             "accept_prores": self.accept_prores.isChecked(),
             "auto_import": self.auto_import.currentData(),
             "edition": self.edition.currentData(),

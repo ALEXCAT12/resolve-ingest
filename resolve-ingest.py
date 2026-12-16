@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 APP = "resolve-ingest"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 HOME = Path.home()
 DEFAULT_CONFIG = HOME / ".config" / APP / "config.toml"
 DEFAULT_STATE_DIR = HOME / ".local" / "state" / APP
@@ -87,13 +87,22 @@ SAFE_AUDIO_STUDIO = {"aac", "ac3", "eac3", "mp3", "alac", "flac"}
 SAFE_CONTAINERS = {"mov", "mp4", "m4a", "mxf", "wav", "aiff", "image2", "braw"}
 COPYABLE_VIDEO = {"dnxhd", "cfhd", "v210", "rawvideo", "prores", "h264", "hevc"}
 
-PROFILES = {"dnxhr_lb", "dnxhr_sq", "dnxhr_hq", "dnxhr_hqx", "dnxhr_444"}
+DNXHR_PROFILES = {"dnxhr_lb", "dnxhr_sq", "dnxhr_hq", "dnxhr_hqx", "dnxhr_444"}
+PRORES_PROFILES = {
+    "prores_proxy": "proxy",
+    "prores_lt": "lt",
+    "prores_422": "standard",
+    "prores_422_hq": "hq",
+}
+PROFILES = DNXHR_PROFILES | set(PRORES_PROFILES)
 PROFILE_PIX_FMT = {
     "dnxhr_hqx": "yuv422p10le",
     "dnxhr_444": "yuv444p10le",
 }
 for _p in ("dnxhr_lb", "dnxhr_sq", "dnxhr_hq"):
     PROFILE_PIX_FMT[_p] = "yuv422p"
+for _p in PRORES_PROFILES:
+    PROFILE_PIX_FMT[_p] = "yuv422p10le"
 
 DEFAULT_CONFIG_TEXT = """\
 # Configuración de resolve-ingest
@@ -110,7 +119,9 @@ inbox = "~/Videos/ResolveIngest"
 
 [transcode]
 # auto elige HQ para <=1080p, SQ para <=4K y LB para más resolución.
-# Valores: auto, dnxhr_lb, dnxhr_sq, dnxhr_hq, dnxhr_hqx, dnxhr_444
+# Valores DNxHR: auto, dnxhr_lb, dnxhr_sq, dnxhr_hq, dnxhr_hqx, dnxhr_444
+# Valores ProRes: prores_proxy, prores_lt, prores_422, prores_422_hq
+# Los más ligeros son prores_proxy y dnxhr_lb (ambos compatibles con Resolve).
 video_profile = "auto"
 audio_codec = "pcm_s24le"
 audio_rate = 48000
@@ -475,7 +486,9 @@ log_file = {quote(cfg.log_file)}
 
 [transcode]
 # auto elige HQ para <=1080p, SQ para <=4K y LB para más resolución.
-# Valores: auto, dnxhr_lb, dnxhr_sq, dnxhr_hq, dnxhr_hqx, dnxhr_444
+# Valores DNxHR: auto, dnxhr_lb, dnxhr_sq, dnxhr_hq, dnxhr_hqx, dnxhr_444
+# Valores ProRes: prores_proxy, prores_lt, prores_422, prores_422_hq
+# Los más ligeros son prores_proxy y dnxhr_lb (ambos compatibles con Resolve).
 video_profile = {quote(cfg.video_profile)}
 audio_codec = {quote(cfg.audio_codec)}
 audio_rate = {int(cfg.audio_rate)}
@@ -848,6 +861,12 @@ def target_profile(info: MediaInfo, cfg: Config) -> str:
     return "dnxhr_lb"
 
 
+def profile_video_codec(profile: str | None) -> str:
+    if profile in PRORES_PROFILES:
+        return "prores"
+    return "dnxhd"
+
+
 def plan_for(info: MediaInfo, cfg: Config) -> Plan:
     if info.kind in ("image", "native", "other"):
         return Plan(False, "none", info.path.suffix.lower(), "formato nativo")
@@ -906,14 +925,25 @@ def build_ffmpeg_cmd(
     if plan.mode == "full":
         profile = plan.profile or "dnxhr_hq"
         pix_fmt = PROFILE_PIX_FMT.get(profile, "yuv422p")
+        if profile in PRORES_PROFILES:
+            video_opts = [
+                "-c:v", "prores_ks",
+                "-profile:v", PRORES_PROFILES[profile],
+                "-pix_fmt", pix_fmt,
+                "-vendor", "apl0",
+            ]
+        else:
+            video_opts = [
+                "-c:v", "dnxhd",
+                "-profile:v", profile,
+                "-pix_fmt", pix_fmt,
+            ]
         cmd += [
             "-map", "0:v:0?",
             "-map", "0:a?",
             "-map_metadata", "0",
             "-map_chapters", "0",
-            "-c:v", "dnxhd",
-            "-profile:v", profile,
-            "-pix_fmt", pix_fmt,
+            *video_opts,
             "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
             "-c:a", cfg.audio_codec,
             "-ar", str(cfg.audio_rate),
@@ -1137,10 +1167,13 @@ def process_file(
         if not temp.exists() or temp.stat().st_size == 0:
             raise MediaError("ffmpeg no generó un archivo válido")
         out_info = probe_media(temp, cfg)
-        if plan.mode == "full" and out_info.video_codec != "dnxhd":
-            raise MediaError(
-                f"la salida no es DNxHR (codec: {out_info.video_codec or '?'})"
-            )
+        if plan.mode == "full":
+            expected_codec = profile_video_codec(plan.profile)
+            if out_info.video_codec != expected_codec:
+                expected_label = "ProRes" if expected_codec == "prores" else "DNxHR"
+                raise MediaError(
+                    f"la salida no es {expected_label} (codec: {out_info.video_codec or '?'})"
+                )
         if not out_info.video_codec and not out_info.audio_codecs:
             raise MediaError("la salida no tiene pistas de vídeo ni audio")
 
@@ -1760,6 +1793,12 @@ def cmd_doctor(cfg: Config, args: argparse.Namespace) -> int:
             else:
                 print(f"[FALLO] falta el encoder {codec} en ffmpeg")
                 ok = False
+        if "prores_ks" in encoders:
+            print("[OK] encoder prores_ks (salida ProRes disponible)")
+        else:
+            print("[AVISO] falta el encoder prores_ks; no podrás elegir salida ProRes")
+            if cfg.video_profile in PRORES_PROFILES:
+                ok = False
     except Exception as exc:
         print(f"[FALLO] no pude listar encoders: {exc}")
         ok = False
@@ -1828,7 +1867,8 @@ def cmd_doctor(cfg: Config, args: argparse.Namespace) -> int:
     else:
         print("[INFO] Resolve no está abierto; no pruebo la API de importación.")
 
-    print("\nAutoprueba de conversión (1 segundo)...")
+    test_profile = cfg.video_profile if cfg.video_profile != "auto" else "dnxhr_hq"
+    print(f"\nAutoprueba de conversión (1 segundo, perfil {test_profile})...")
     try:
         with tempfile.TemporaryDirectory(prefix="resolve-ingest-doctor-") as tmp:
             tmp_path = Path(tmp)
@@ -1849,7 +1889,7 @@ def cmd_doctor(cfg: Config, args: argparse.Namespace) -> int:
                 log_file=tmp_path / "state" / "test.log",
                 auto_import=False,
                 notify_enabled=False,
-                video_profile="dnxhr_hq",
+                video_profile=test_profile,
                 edition="free",
                 resolved_edition="free",
             )

@@ -137,9 +137,11 @@ Qué puedes hacer desde ella:
   está instalado, aparece un botón para instalarlo.
 - **Convertir ahora**: procesa la carpeta una sola vez aunque el servicio esté
   detenido (o lo inicia si ya está instalado).
-- **Ajustes**: perfil DNxHR, aceptar ProRes, importación automática, edición de
-  Resolve, tiempo de espera, mover originales, notificaciones, reintentos y
-  carpetas de ingesta/salida. Guarda en `config.toml` y reinicia el servicio.
+- **Ajustes**: botones para elegir el **formato de salida** (DNxHR o ProRes,
+  incluidos los más ligeros), además de aceptar ProRes, importación automática,
+  edición de Resolve, tiempo de espera, mover originales, notificaciones,
+  reintentos y carpetas de ingesta/salida. Guarda en `config.toml` y reinicia el
+  servicio.
 - **Diagnóstico** con la salida de `doctor` en vivo y accesos para abrir
   `config.toml` o el registro.
 
@@ -204,26 +206,46 @@ La política es conservadora: ante la duda, convierte. Así se evita el clásico
 | Imágenes | JPG, PNG, TIFF, EXR, DPX, DNG | — (pasan sin tocar) |
 | RAW | BRAW, R3D, ARRI, etc. | — (pasan sin tocar) |
 
-\* ProRes se acepta por defecto porque suele funcionar en Resolve Linux. Si tu
-versión/edición no lo abre, pon `accept_prores = false` en la configuración.
+\* ProRes se acepta por defecto porque Resolve incluye decodificación Apple
+ProRes 422. Si tu versión/edición no lo abre, pon `accept_prores = false` en la
+configuración.
 
 En **Studio** se consideran compatibles H.264/H.265 y AAC/AC-3/MP3/FLAC. En la
 **free** se transcodifican, que es justo el caso habitual en Linux.
 
-### Perfiles DNxHR
+### Formatos de salida (calidad y tamaño)
 
-`video_profile = "auto"` elige:
+En la interfaz gráfica se eligen con **botones** en `Ajustes → Formato de
+salida`. Todos son formatos nativos de DaVinci Resolve (no códecs
+experimentales): si el archivo te pesa demasiado, elige uno más ligero.
 
-| Resolución | Perfil | Uso |
-|---|---|---|
-| ≤ 1080p | `dnxhr_hq` | 8 bits 4:2:2, buena calidad |
-| ≤ 4K | `dnxhr_sq` | 8 bits 4:2:2, equilibrio tamaño/calidad |
-| > 4K | `dnxhr_lb` | 8 bits 4:2:2, para editar sin llenar el disco |
+| Botón en Ajustes | Valor en `config.toml` | Peso | Uso |
+|---|---|---|---|
+| Automático | `auto` | Variable | Elige HQ hasta 1080p, SQ hasta 4K y LB para más |
+| ProRes 422 Proxy | `prores_proxy` | Muy ligero | Borradores, mucho material o 4K sin llenar el disco |
+| DNxHR LB | `dnxhr_lb` | Muy ligero | La opción ligera más universal; editar sin llenar el disco |
+| ProRes 422 LT | `prores_lt` | Ligero | Buena calidad con archivos contenidos |
+| ProRes 422 | `prores_422` | Equilibrado | Estándar Apple |
+| DNxHR SQ | `dnxhr_sq` | Equilibrado | Estándar DNxHR |
+| ProRes 422 HQ | `prores_422_hq` | Alto | Alta calidad para masters |
+| DNxHR HQ | `dnxhr_hq` | Alto | Alta calidad; es lo que usa `auto` hasta 1080p |
+| DNxHR HQX | `dnxhr_hqx` | Muy alto | 10 bits 4:2:2, para HDR/Log |
+| DNxHR 444 | `dnxhr_444` | Muy alto | 10 bits 4:4:4, máxima calidad |
 
-Puedes forzar `dnxhr_lb`, `dnxhr_sq`, `dnxhr_hq`, `dnxhr_hqx` (10 bits) o
-`dnxhr_444`. Ojo: DNxHR ocupa mucho. A modo orientativo, 1 hora de 1080p30 en
-HQ ronda las decenas de GB; 4K puede ser varios cientos de GB. Para HDR/Log,
-usa `dnxhr_hqx` y configura el color management en Resolve.
+El tamaño real depende de la resolución, los fps y el contenido. ProRes Proxy y
+DNxHR LB son los más ligeros; DNxHR HQ y ProRes 422 HQ pueden ocupar varias
+veces más. Todos se guardan en `.mov` con audio PCM de 24 bits a 48 kHz (WAV si
+es solo audio). El cambio de formato afecta a las conversiones nuevas; para
+volver a convertir algo que ya estaba procesado usa `once --force`.
+
+A modo orientativo, 1 hora de 1080p30 en HQ ronda las decenas de GB; 4K puede
+ser varios cientos de GB. Para HDR/Log usa `dnxhr_hqx` y configura el color
+management en Resolve.
+
+Si dudas de compatibilidad con una versión antigua de Resolve, usa DNxHR (LB,
+SQ o HQ): es el formato más universal en Linux. ProRes 422 (Proxy/LT/422/HQ)
+también es un formato nativo de Resolve; si tu versión no lo abriera, elige
+DNxHR en el mismo menú de Ajustes.
 
 ---
 
@@ -246,6 +268,7 @@ inbox = "~/Videos/ResolveIngest"
 
 [transcode]
 video_profile = "auto"       # auto | dnxhr_lb | dnxhr_sq | dnxhr_hq | dnxhr_hqx | dnxhr_444
+                             # o ProRes: prores_proxy | prores_lt | prores_422 | prores_422_hq
 audio_rate = 48000
 stability_seconds = 5        # espera antes de tocar un archivo
 accept_prores = true
@@ -320,8 +343,10 @@ en la timeline si hace falta.
   `./resolve-ingest.py once --force archivo.mov`.
 - **H.264 debería funcionar (Studio) pero lo convierte**: pon
   `edition = "studio"` o revisa que la detección sea correcta con `doctor`.
-- **Se llena el disco**: usa `video_profile = "dnxhr_lb"`, cambia `output` a
-  otro disco, o borra `Convertidos` cuando ya hayas importado.
+- **Se llena el disco**: elige **ProRes 422 Proxy** o **DNxHR LB** en
+  `Ajustes → Formato de salida` (o `video_profile = "prores_proxy"` /
+  `"dnxhr_lb"` en `config.toml`), cambia `output` a otro disco, o borra
+  `Convertidos` cuando ya hayas importado.
 - **Un archivo quedó marcado como fallido**: revisa el error en `status`; si
   corregiste el archivo, `once --force` o cambia su mtime. También puedes poner
   `retry_failed = true`.
@@ -349,9 +374,11 @@ Licencia: **GPL-3.0 only** para scripts/escritorio y **AGPL-3.0 only** para el c
 
 - No intercepta el diálogo de importación de Resolve (no existe ese hook).
 - No sustituye clips ya montados en la timeline.
-- No hace tone mapping HDR→SDR ni gestiona LUTs; para HDR usa HQX y color
-  management.
+- No hace tone mapping HDR→SDR ni gestiona LUTs; para HDR usa `dnxhr_hqx` y
+  color management.
 - No soporta medios cifrados/DRM.
 - Las imágenes/RAW se pasan sin validar códec a códec; si Resolve no abre un
   formato exótico, conviértelo aparte.
-- Convertir a DNxHR es costoso en CPU y disco; es el precio de la compatibilidad.
+- Convertir a DNxHR o ProRes es costoso en CPU y disco; es el precio de la
+  compatibilidad. Los perfiles ligeros (ProRes Proxy, DNxHR LB) reducen mucho el
+  tamaño y el tiempo de copia a cambio de algo menos de margen de edición.
